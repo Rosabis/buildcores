@@ -2,11 +2,11 @@ name: build emulatorjs asmjs cores
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/build-emulatorjs-asmjs-cores.yml
+  # push:
+  #   branches:
+  #     - main
+  #   paths:
+  #     - .github/workflows/build-emulatorjs-asmjs-cores.yml
 
 permissions:
   contents: read
