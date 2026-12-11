@@ -1,0 +1,89 @@
+name: Build ZixingEmu wasm cores
+
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: "Regex to filter core names (empty = all 53 cores)"
+        required: false
+        default: ""
+      max-parallel:
+        description: "Max concurrent build jobs"
+        required: false
+        default: "10"
+
+jobs:
+  # Job 1: read the upstream core list and turn it into a matrix
+  list-cores:
+    runs-on: ubuntu-latest
+    outputs:
+      cores: ${{ steps.list.outputs.cores }}
+    steps:
+      - name: Get core list
+        id: list
+        env:
+          FILTER: ${{ github.event.inputs.filter }}
+        run: |
+          git clone --depth 1 https://github.com/EmulatorJS/build.git core-build
+          FILTER="$FILTER" jq -n -c --slurpfile c core-build/cores.json \
+            '[$c[0][] | select((env.FILTER == "") or (.name | test(env.FILTER))) | .name]' \
+            > cores.json
+          cat cores.json
+          echo "cores=$(cat cores.json)" >> "$GITHUB_OUTPUT"
+
+  # Job 2..N: one parallel job per core
+  build-core:
+    needs: list-cores
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    # 上游 build_env.sh 锁定的 emsdk 版本为 3.1.74，官方镜像有对应 tag
+    container: emscripten/emsdk:3.1.74
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(github.event.inputs.max-parallel) }}
+      matrix:
+        core: ${{ fromJSON(needs.list-cores.outputs.cores) }}
+    steps:
+      # 补齐上游 Dockerfile 中镜像缺失的工具（含部分内核需要的 binutils-mips）
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git p7zip-full jq openssl zip tar \
+            binutils-mips-linux-gnu zlib1g-dev python3-pip
+          # azahar 需要 cmake >= 3.25，镜像自带的 3.22 太旧；装 3.x 最新版
+          # （不能装 4.x，会让声明旧版 cmake_minimum_required 的其他内核报错）
+          pip3 install --no-cache-dir "cmake<4"
+          cmake --version
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 1. Secret 取密 + 解压
+      - name: Decrypt payload
+        env:
+          ZPW: ${{ secrets.REBRAND_PASSWORD }}
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -in scripts.enc -out payload.tar.gz -pass env:ZPW
+          tar xzf payload.tar.gz
+          chmod +x payload/*.sh
+
+      # 2. 运行（镜像已内置并激活 emsdk 3.1.74，emmake 直接可用）
+      - name: Build ${{ matrix.core }}
+        env:
+          # PCSX ReARMed needs the Wasm zlib headers during compilation.
+          EMCC_CFLAGS: ${{ matrix.core == 'pcsx_rearmed' && '-sUSE_ZLIB=1' || '' }}
+        run: ./payload/build-core.sh "${{ matrix.core }}"
+
+      # 3. 删除解压出的明文文件
+      - name: Cleanup plaintext
+        if: always()
+        run: rm -rf payload payload.tar.gz
+
+      # 4. 上传该内核的产物
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zixingemu-core-${{ matrix.core }}
+          path: core-build/output/
+          retention-days: 14

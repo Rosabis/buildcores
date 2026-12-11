@@ -1,0 +1,42 @@
+name: Build ZixingEmu frontend
+
+on:
+  workflow_dispatch:
+  schedule:
+    # every Monday 04:00 UTC - pull latest upstream automatically
+    - cron: "0 4 * * 1"
+  push:
+    branches: [main]
+    paths:
+      # 只在加密包或本工作流变化时才触发，避免无意义构建
+      - "scripts.enc"
+      - ".github/workflows/frontend.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Decrypt payload
+        env:
+          ZPW: ${{ secrets.REBRAND_PASSWORD }}
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -in scripts.enc -out payload.tar.gz -pass env:ZPW
+          tar xzf payload.tar.gz
+          chmod +x payload/*.sh
+
+      - name: Run build
+        run: ./payload/build-frontend.sh
+
+      - name: Cleanup plaintext
+        if: always()
+        run: rm -rf payload payload.tar.gz
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zixingemu-frontend
+          path: dist/
+          retention-days: 30
